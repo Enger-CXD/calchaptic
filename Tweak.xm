@@ -1,149 +1,242 @@
-//
-//  CalcHapticTweak.xm
-//  给 iOS 自带计算器（Calculator.app）按键加入震动反馈
-//  兼容 iOS 15 / 16（arm64 / arm64e，rootless / rootful）
-//
-//  编译：Theos（make package）
-//  注入目标：com.apple.calculator
-//
-
 #import <UIKit/UIKit.h>
-#import <AudioToolbox/AudioToolbox.h>
-#import <substrate.h>
 
-#pragma mark - 可调配置（也可改由 Preferences 读取）
+#define PREF_ENABLED @"CalcVibe_Enabled"
+#define PREF_LEVEL   @"CalcVibe_Level"
 
-// 总开关
-static const BOOL  CH_DEFAULT_ENABLED = YES;
-// 震动强度：0 = 轻(UIImpactFeedbackStyleLight)  1 = 中(Medium)  2 = 重(Heavy)
-static const NSInteger CH_DEFAULT_LEVEL = 0;
-// 两次震动最小间隔（秒），防止同一按键被多个 hook 点重复触发
-static const NSTimeInterval CH_MIN_INTERVAL = 0.12;
+static UIImpactFeedbackGenerator *gFeedback = nil;
+static BOOL gPanelOpen = NO;
+static BOOL gSetupDone = NO;
 
-typedef NS_ENUM(NSInteger, CHHapticLevel) {
-    CHHapticLevelLight  = 0,
-    CHHapticLevelMedium = 1,
-    CHHapticLevelHeavy  = 2,
-};
+#pragma mark - 偏好读写
 
-#pragma mark - 震动管理器
-
-@interface CHHapticManager : NSObject
-@property (nonatomic, assign, getter=isEnabled) BOOL enabled;
-@property (nonatomic, assign) CHHapticLevel level;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *lightGen;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *mediumGen;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *heavyGen;
-@property (nonatomic, assign) NSTimeInterval lastPlay;
-+ (instancetype)sharedInstance;
-- (void)play;
-@end
-
-@implementation CHHapticManager
-
-+ (instancetype)sharedInstance {
-    static dispatch_once_t onceToken;
-    static CHHapticManager *instance = nil;
-    dispatch_once(&onceToken, ^{
-        instance = [[self alloc] init];
-    });
-    return instance;
+static BOOL CalcVibeEnabled(void) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if ([d objectForKey:PREF_ENABLED] == nil) return YES; // 默认开启
+    return [d boolForKey:PREF_ENABLED];
+}
+static NSInteger CalcVibeLevel(void) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if ([d objectForKey:PREF_LEVEL] == nil) return 1; // 默认中档
+    NSInteger l = [d integerForKey:PREF_LEVEL];
+    if (l < 0) l = 0;
+    if (l > 2) l = 2;
+    return l;
+}
+static CGFloat CalcVibeIntensity(void) {
+    switch (CalcVibeLevel()) {
+        case 0: return 0.35; // 弱
+        case 1: return 0.65; // 中
+        default: return 1.0; // 强
+    }
 }
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        _enabled = CH_DEFAULT_ENABLED;
-        _level   = (CHHapticLevel)CH_DEFAULT_LEVEL;
-        _lastPlay = 0;
+#pragma mark - 震动触发（主线程调用）
 
-        // 预留：从 NSUserDefaults 读取用户设置（接 Preferences 包时启用）
-        // NSUserDefaults *defs = [[NSUserDefaults alloc] initWithSuiteName:@"com.example.calchaptic"];
-        // _enabled = [defs boolForKey:@"enabled" ] ?: CH_DEFAULT_ENABLED;
-        // _level   = (CHHapticLevel)[defs integerForKey:@"level"] ?: CH_DEFAULT_LEVEL;
+static void CalcVibeFire(void) {
+    if (!CalcVibeEnabled()) return;
+    if (!gFeedback) gFeedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [gFeedback prepare];
+    if ([gFeedback respondsToSelector:@selector(impactOccurredWithIntensity:)]) {
+        [gFeedback impactOccurredWithIntensity:CalcVibeIntensity()];
+    } else {
+        [gFeedback impactOccurred];
+    }
+}
+
+#pragma mark - 设置面板
+
+@interface CalcVibeOverlay : UIView
+@property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UISwitch *enableSwitch;
+@property (nonatomic, strong) UISegmentedControl *levelControl;
+@end
+
+@implementation CalcVibeOverlay
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onBackgroundTap:)];
+        [self addGestureRecognizer:tap];
+
+        CGFloat pw = 280, ph = 260;
+        UIView *panel = [[UIView alloc] initWithFrame:CGRectMake((frame.size.width-pw)/2, (frame.size.height-ph)/2, pw, ph)];
+        panel.backgroundColor = [UIColor secondarySystemBackgroundColor];
+        panel.layer.cornerRadius = 16;
+        panel.layer.masksToBounds = YES;
+        panel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [self addSubview:panel];
+        self.panel = panel;
+
+        UITapGestureRecognizer *panelTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onPanelTap:)];
+        [panel addGestureRecognizer:panelTap];
+
+        UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 20, pw, 30)];
+        title.text = @"按键震动";
+        title.textAlignment = NSTextAlignmentCenter;
+        title.font = [UIFont boldSystemFontOfSize:20];
+        [panel addSubview:title];
+
+        UILabel *enableLabel = [[UILabel alloc] initWithFrame:CGRectMake(24, 70, 150, 30)];
+        enableLabel.text = @"启用震动";
+        enableLabel.font = [UIFont systemFontOfSize:17];
+        [panel addSubview:enableLabel];
+
+        UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(pw-24-51, 68, 51, 31)];
+        sw.on = CalcVibeEnabled();
+        [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        [panel addSubview:sw];
+        self.enableSwitch = sw;
+
+        UILabel *levelLabel = [[UILabel alloc] initWithFrame:CGRectMake(24, 120, 200, 30)];
+        levelLabel.text = @"震动强度";
+        levelLabel.font = [UIFont systemFontOfSize:17];
+        [panel addSubview:levelLabel];
+
+        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"弱", @"中", @"强"]];
+        seg.frame = CGRectMake(24, 156, pw-48, 36);
+        seg.selectedSegmentIndex = CalcVibeLevel();
+        seg.enabled = sw.on;
+        seg.alpha = sw.on ? 1.0 : 0.4;
+        [seg addTarget:self action:@selector(onSegmentChanged:) forControlEvents:UIControlEventValueChanged];
+        [panel addSubview:seg];
+        self.levelControl = seg;
+
+        UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        doneBtn.frame = CGRectMake(24, ph-56, pw-48, 40);
+        [doneBtn setTitle:@"完成" forState:UIControlStateNormal];
+        doneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+        doneBtn.backgroundColor = [UIColor systemBlueColor];
+        [doneBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        doneBtn.layer.cornerRadius = 10;
+        [doneBtn addTarget:self action:@selector(onDone:) forControlEvents:UIControlEventTouchUpInside];
+        [panel addSubview:doneBtn];
     }
     return self;
 }
 
-- (UIImpactFeedbackGenerator *)generatorForLevel:(CHHapticLevel)level {
-    switch (level) {
-        case CHHapticLevelMedium:
-            if (!_mediumGen) {
-                _mediumGen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-            }
-            return _mediumGen;
-        case CHHapticLevelHeavy:
-            if (!_heavyGen) {
-                _heavyGen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
-            }
-            return _heavyGen;
-        case CHHapticLevelLight:
-        default:
-            if (!_lightGen) {
-                _lightGen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-            }
-            return _lightGen;
-    }
+- (void)onBackgroundTap:(UITapGestureRecognizer *)g { [self dismiss]; }
+- (void)onPanelTap:(UITapGestureRecognizer *)g { /* 吞掉，防止穿透关闭 */ }
+
+- (void)onSwitchChanged:(UISwitch *)sw {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:sw.on forKey:PREF_ENABLED];
+    [d synchronize];
+    self.levelControl.enabled = sw.on;
+    self.levelControl.alpha = sw.on ? 1.0 : 0.4;
+    [self previewVibe];
 }
-
-- (void)play {
-    if (!_enabled) return;
-
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (now - _lastPlay < CH_MIN_INTERVAL) return;   // 节流，避免双震
-    _lastPlay = now;
-
-    // iOS 10+ 优先使用 Core Haptic 反馈发生器；老系统降级为系统振动
-    if (NSClassFromString(@"UIImpactFeedbackGenerator")) {
-        UIImpactFeedbackGenerator *gen = [self generatorForLevel:_level];
-        [gen prepare];
-        [gen impactOccurred];
-    } else {
-        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
-    }
+- (void)onSegmentChanged:(UISegmentedControl *)seg {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setInteger:seg.selectedSegmentIndex forKey:PREF_LEVEL];
+    [d synchronize];
+    [self previewVibe];
 }
-
+- (void)previewVibe {
+    CalcVibeFire();
+}
+- (void)onDone:(UIButton *)b { [self dismiss]; }
+- (void)dismiss {
+    gPanelOpen = NO;
+    [UIView animateWithDuration:0.2 animations:^{
+        self.alpha = 0;
+    } completion:^(BOOL finished) {
+        [self removeFromSuperview];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"CalcVibeOverlayGone" object:nil];
+    }];
+}
 @end
 
-#pragma mark - Hook 点
-//
-// 说明：不同 iOS 版本计算器内部类名可能不同。这里挂两层：
-//   1) CALCButton（若存在）：手指按下即触发；
-//   2) UIControl 兜底：类名以 CALC 开头的控件触发，兼容类名变化。
-// 两层之间用 CH_MIN_INTERVAL 节流去重。
-//
+#pragma mark - 管理器
 
-// 1) 计算器按钮类（iOS 常见内部类名 CALCButton）
-%hook CALCButton
+@interface CalcVibeManager : NSObject
+@property (nonatomic, strong) UIButton *gearButton;
+@property (nonatomic, strong) CalcVibeOverlay *overlay;
++ (instancetype)shared;
+- (void)installInWindow:(UIWindow *)window;
+- (void)showSettings;
+@end
 
-- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+@implementation CalcVibeManager
+
++ (instancetype)shared {
+    static CalcVibeManager *m = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        m = [CalcVibeManager new];
+        [[NSNotificationCenter defaultCenter] addObserver:m
+                                                 selector:@selector(onOverlayGone)
+                                                     name:@"CalcVibeOverlayGone"
+                                                   object:nil];
+    });
+    return m;
+}
+
+- (void)onOverlayGone {
+    self.overlay = nil;
+}
+
+- (void)installInWindow:(UIWindow *)window {
+    if (self.gearButton) return;
+    CGFloat size = 44;
+    CGFloat x = window.bounds.size.width - size - 12;
+    CGFloat y = window.safeAreaInsets.top + 8;
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.frame = CGRectMake(x, y, size, size);
+    btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    btn.tag = 9999; // 震动 Hook 里排除自己
+    [btn setTitle:@"⚙️" forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:26];
+    btn.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.35];
+    btn.layer.cornerRadius = size/2;
+    [btn addTarget:self action:@selector(showSettings) forControlEvents:UIControlEventTouchUpInside];
+    [window addSubview:btn];
+    self.gearButton = btn;
+}
+
+- (void)showSettings {
+    if (self.overlay) return;
+    UIWindow *w = self.gearButton.window ?: UIApplication.sharedApplication.keyWindow;
+    if (!w) return;
+    gPanelOpen = YES;
+    CalcVibeOverlay *ov = [[CalcVibeOverlay alloc] initWithFrame:w.bounds];
+    ov.alpha = 0;
+    [w addSubview:ov];
+    self.overlay = ov;
+    [UIView animateWithDuration:0.2 animations:^{ ov.alpha = 1; }];
+}
+@end
+
+#pragma mark - Hook
+
+%hook UIViewController
+
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
-    [[CHHapticManager sharedInstance] play];
+    if (!gSetupDone && self.view.window) {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        if ([bid isEqualToString:@"com.apple.calculator"]) {
+            gSetupDone = YES;
+            [[CalcVibeManager shared] installInWindow:self.view.window];
+        }
+    }
 }
 
 %end
 
-// 2) 兜底：拦截所有控件的点击事件，仅对计算器内部控件生效
 %hook UIControl
 
-- (BOOL)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
-    BOOL ret = %orig;
-
-    NSString *className = NSStringFromClass([self class]);
-    if ([className hasPrefix:@"CALC"]) {
-        // 已经是 CALCButton 时，touchesBegan 已触发，节流会自动跳过
-        [[CHHapticManager sharedInstance] play];
+- (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
+    if ([self isKindOfClass:[UIButton class]] && self.tag != 9999 && !gPanelOpen) {
+        CalcVibeFire();
     }
-    return ret;
+    %orig;
 }
 
 %end
 
-#pragma mark - 加载入口
-
 %ctor {
-    // 预留：初始化时可在这里注册通知、读取设置等
-    NSLog(@"[CalcHaptic] 震动插件已加载，enabled=%@ level=%ld",
-          CHHapticManager.sharedInstance.isEnabled ? @"YES" : @"NO",
-          (long)CHHapticManager.sharedInstance.level);
+    %init;
 }

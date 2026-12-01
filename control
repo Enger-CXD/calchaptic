@@ -1,8 +1,8 @@
-Package: com.example.calchaptic
-Name: CalcHaptic
+Package: com.example.calcvibe
+Name: CalcVibe
 Version: 1.0.0
 Architecture: arm64 arm64e
-Description: 给 iOS 自带计算器按键加入震动反馈（iOS 15 / 16）
+Description: 给 iOS 自带计算器按键加入震动反馈，带悬浮开关与强度面板
 Maintainer: you
 Author: you
 Section: Tweaks

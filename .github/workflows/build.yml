@@ -1,19 +1,19 @@
 # =====================================================================
-#  GitHub Actions：在 macOS runner 上编译 CalcHaptic 越狱插件
-#  产物：.deb 安装包 + 编译出的 libCalcHaptic.dylib，作为 Artifacts 下载
+#  GitHub Actions：在 macOS runner 上编译 CalcVibe 越狱插件
+#  产物：.deb 安装包 + 编译出的 libCalcVibe.dylib，作为 Artifacts 下载
 #
 #  仓库结构约定：仓库根目录就是本工程根（Makefile / Tweak.xm /
-#  CalcHaptic.plist / control / .github 直接位于根目录）。
+#  CalcVibe.plist / control / .github 直接位于根目录）。
 #
 #  说明：
 #  - theos/theos 与 theos/sdks 由 Actions 临时拉取，无需本地 macOS。
 #  - rootless 方案（Dopamine / palera1n / Taurine 15+ 等）；
 #    若为 rootful，删掉 gmake 命令里的 THEOS_PACKAGE_SCHEME=rootless，
-#    并在 Makefile 注释掉 THEOS_PACKAGE_SCHEME。
+#    并在 Makefile 注释掉同名变量。
 #  - 本工作流产出的是越狱插件（deb / dylib），不是 ipa。
 # =====================================================================
 
-name: Build CalcHaptic tweak
+name: Build CalcVibe tweak
 
 on:
   push:
@@ -54,7 +54,7 @@ jobs:
       - name: 上传 deb 与 dylib 产物
         uses: actions/upload-artifact@v4
         with:
-          name: calchaptic-artifacts
+          name: calcvibe-artifacts
           path: |
             packages/*.deb
             .theos/**/*.dylib
