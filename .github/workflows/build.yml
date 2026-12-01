@@ -1,16 +1,10 @@
 # =====================================================================
-#  GitHub Actions：在 macOS runner 上编译 CalcVibe 越狱插件
+#  GitHub Actions：编译 CalcVibe 越狱插件
 #  产物：.deb 安装包 + 编译出的 libCalcVibe.dylib，作为 Artifacts 下载
 #
-#  仓库结构约定：仓库根目录就是本工程根（Makefile / Tweak.xm /
-#  CalcVibe.plist / control / .github 直接位于根目录）。
-#
-#  说明：
-#  - theos/theos 与 theos/sdks 由 Actions 临时拉取，无需本地 macOS。
-#  - rootless 方案（Dopamine / palera1n / Taurine 15+ 等）；
-#    若为 rootful，删掉 gmake 命令里的 THEOS_PACKAGE_SCHEME=rootless，
-#    并在 Makefile 注释掉同名变量。
-#  - 本工作流产出的是越狱插件（deb / dylib），不是 ipa。
+#  使用 Ubuntu runner + theos-action（无需 macOS）；
+#  仓库根目录即工程根（Makefile / Tweak.xm / CalcVibe.plist / control）。
+#  本流产出的是越狱插件（deb / dylib），不是 ipa。
 # =====================================================================
 
 name: Build CalcVibe tweak
@@ -22,36 +16,17 @@ on:
 
 jobs:
   build:
-    # macos-13 为 Intel x86_64 runner，队列通常比 arm64 版本宽松；
-    # Theos 在此交叉编译出的仍是 arm64 / arm64e 设备二进制。
-    runs-on: macos-13
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout 工程
         uses: actions/checkout@v4
 
-      - name: Checkout Theos
-        uses: actions/checkout@v4
-        with:
-          repository: theos/theos
-          ref: master
-          submodules: recursive
-          path: theos
-
-      - name: Checkout iOS 16.5 SDK
-        uses: actions/checkout@v4
-        with:
-          repository: theos/sdks
-          sparse-checkout: iPhoneOS16.5.sdk
-          path: theos/sdks
-
-      - name: 安装编译依赖
-        run: |
-          brew install make xz ldid
+      - name: Prepare Theos
+        uses: Randomblock1/theos-action@v1
 
       - name: 编译并打包
         run: |
-          export THEOS="$GITHUB_WORKSPACE/theos"
-          gmake clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
 
       - name: 上传 deb 与 dylib 产物
         uses: actions/upload-artifact@v4
