@@ -22,5 +22,7 @@ TWEAK_NAME = CalcVibe
 
 CalcVibe_FILES = Tweak.xm
 CalcVibe_FRAMEWORKS = UIKit
+# 不把废弃 API 声明警告升级为错误（兼容新 SDK 下的旧 API 调用）
+CalcVibe_CFLAGS = -Wno-deprecated-declarations
 
 include $(THEOS)/makefiles/tweak.mk

@@ -149,6 +149,19 @@ static void CalcVibeFire(void) {
 }
 @end
 
+#pragma mark - 窗口查找（iOS 13+，避免已废弃的 keyWindow）
+
+static UIWindow *CalcVibeKeyWindow(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *win in ws.windows) {
+            if (win.isKeyWindow) return win;
+        }
+    }
+    return nil;
+}
+
 #pragma mark - 管理器
 
 @interface CalcVibeManager : NSObject
@@ -198,7 +211,7 @@ static void CalcVibeFire(void) {
 
 - (void)showSettings {
     if (self.overlay) return;
-    UIWindow *w = self.gearButton.window ?: UIApplication.sharedApplication.keyWindow;
+    UIWindow *w = self.gearButton.window ?: CalcVibeKeyWindow();
     if (!w) return;
     gPanelOpen = YES;
     CalcVibeOverlay *ov = [[CalcVibeOverlay alloc] initWithFrame:w.bounds];
