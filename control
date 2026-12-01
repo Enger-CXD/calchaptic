@@ -1,0 +1,9 @@
+Package: com.example.calchaptic
+Name: CalcHaptic
+Version: 1.0.0
+Architecture: arm64 arm64e
+Description: 给 iOS 自带计算器按键加入震动反馈（iOS 15 / 16）
+Maintainer: you
+Author: you
+Section: Tweaks
+Depends: firmware >= 15.0
