@@ -22,7 +22,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-13 为 Intel x86_64 runner，队列通常比 arm64 版本宽松；
+    # Theos 在此交叉编译出的仍是 arm64 / arm64e 设备二进制。
+    runs-on: macos-13
     steps:
       - name: Checkout 工程
         uses: actions/checkout@v4
